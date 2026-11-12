@@ -119,7 +119,7 @@ def grade(grids, results, min_week):
     """One row per team-game, with the probability as forecast at the time."""
     res = results.copy()
     meta = load_meta()
-    rows, used, chosen = [], set(), []
+    rows, used, chosen, by_sha = [], set(), [], {}
     for wk in sorted(res.week.unique()):
         if wk < min_week:
             continue
@@ -129,7 +129,20 @@ def grade(grids, results, min_week):
         sha, date, subject, df = hit
         games = res[res.week == wk]
         used.add(wk)
-        chosen.append((wk, sha, date))
+        # How far ahead was this forecast? A grid built FOR week N prices
+        # week N off posted lines (lead 0); any later week in the same grid
+        # is a projection, and ratings.py widens sigma by --decay per week
+        # out. Mixing the two silently blends a zero-week forecast with a
+        # one-week one, so track it and report separately.
+        built = None
+        for k, v in meta.items():
+            if isinstance(v, dict) and v.get("sha_short") == sha:
+                built = v.get("week")
+        if built is None:
+            built = meta.get(f"week{wk}", {}).get("week")
+        lead = None if built is None else wk - int(built)
+        chosen.append((wk, sha, date, lead))
+        by_sha.setdefault(sha, []).append(wk)
         for _, g in games.iterrows():
             # A tie counts as a WIN for both sides under this pool's rules,
             # and for calibration it is the only consistent reading: the
@@ -144,9 +157,26 @@ def grade(grids, results, min_week):
                 p = df[wk].get(team)
                 if pd.isna(p):
                     continue
-                rows.append({"week": wk, "sha": sha, "team": team, "opp": opp,
+                rows.append({"week": wk, "sha": sha, "team": team,
+                             "opp": opp, "lead": lead,
                              "p": float(p) / 100.0, "won": int(won)})
-    return pd.DataFrame(rows), sorted(used), chosen
+    # same-sha inference: the earliest week on a given commit is lead 0,
+    # every later week on that same commit is a projection. This needs no
+    # metadata, so it recovers lead time for the whole season's history.
+    inferred = {}
+    for sha, wks in by_sha.items():
+        base = min(wks)
+        for w in wks:
+            inferred[w] = w - base
+    chosen = [(w, sha, d, (l if l is not None else inferred.get(w)))
+              for w, sha, d, l in chosen]
+    lead_by_week = {w: l for w, _, _, l in chosen}
+    out = pd.DataFrame(rows)
+    if len(out):
+        out["lead"] = out.apply(
+            lambda r: r["lead"] if pd.notna(r.get("lead"))
+            else lead_by_week.get(r["week"]), axis=1)
+    return out, sorted(used), chosen
 
 
 def reliability(df, edges):
@@ -183,7 +213,13 @@ def main():
           f"({len(df)} team-rows)")
     print(f"{len(grids)} committed grids; for each week the LAST one")
     print("committed before kickoff is used -- the forecast you actually had.")
-    print("  " + "  ".join(f"W{w}:{sha}({d[5:]})" for w, sha, d in chosen))
+    print("  " + "  ".join(
+        f"W{w}:{sha}({d[5:]})" + ("" if l in (0, None) else f"+{l}wk")
+        for w, sha, d, l in chosen))
+    stale = [w for w, _, _, l in chosen if l]
+    if stale:
+        print(f"  !! weeks {stale} graded on a grid built EARLIER -- those")
+        print("     probabilities are projections, not posted lines.")
     print("=" * 64)
 
     # headline numbers
@@ -249,6 +285,27 @@ def main():
         note = "  (tie: both sides scored as wins)" if w in tie_wk else ""
         print(f"    W{w}: {len(g)//2:>2} games   bias {b*100:+6.2f}pp   "
               f"brier {float(((g.p-g.won)**2).mean()):.3f}{note}")
+
+    # Calibration by lead time. fit_decay.py fitted sigma growth of
+    # --decay points per week ahead; this is the only check in the repo
+    # that tests that fit against outcomes rather than against spreads.
+    if "lead" in df.columns and df.lead.notna().any():
+        print("\n  BY LEAD TIME (weeks between grid build and kickoff):")
+        for lead, g in df.groupby("lead"):
+            if len(g) < 6:
+                continue
+            r2 = reliability(g, [0, .2, .4, .5, .6, .7, .8, .9, 1.001])
+            e2 = float((r2.n * r2.gap.abs()).sum() / r2.n.sum())
+            t2 = g[g.p >= 0.75]
+            tg = (float((t2.p - t2.won).mean()) * 100) if len(t2) else float("nan")
+            lab = "posted lines" if lead == 0 else f"{int(lead)}wk projection"
+            print(f"    lead {int(lead)} ({lab:<16}) {len(g)//2:>3} games  "
+                  f"ECE {e2*100:>5.2f}pp   tail gap "
+                  f"{tg:+.1f}pp on {len(t2)} picks")
+        leads = sorted(x for x in df.lead.dropna().unique())
+        if len(leads) > 1:
+            print("    -> a wider gap at higher lead is the projection")
+            print("       uncertainty model being too confident.")
 
     # your own picks, graded
     try:

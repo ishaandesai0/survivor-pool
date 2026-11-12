@@ -30,5 +30,14 @@
   "decay": 0.355,
   "sigma0": 11.1588,
   "posted": 136
+ },
+ "week10": {
+  "week": 10,
+  "sha_short": "0fb227ec",
+  "ridge": 0.5,
+  "base": 3.717,
+  "decay": 0.355,
+  "sigma0": 11.1588,
+  "posted": 163
  }
 }

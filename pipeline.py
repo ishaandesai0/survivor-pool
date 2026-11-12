@@ -245,8 +245,20 @@ def main():
         meta = json.load(open(meta_path))
     except Exception:
         meta = {}
+    # Record the commit this grid will land in, so calibrate.py can match a
+    # graded week back to the grid that produced it and compute lead time.
+    # Without it, a week graded on an older grid looks identical to one
+    # graded on its own -- which is how week 8 ended up scored against week
+    # 7's projections with nothing in the output saying so.
+    try:
+        import subprocess as _sp
+        _sha = _sp.run(["git", "rev-parse", "--short=8", "HEAD"],
+                       capture_output=True, text=True).stdout.strip()
+    except Exception:
+        _sha = ""
     meta[f"week{int(args.week)}"] = {
-        "week": int(args.week), "ridge": float(args.ridge),
+        "week": int(args.week), "sha_short": _sha,
+        "ridge": float(args.ridge),
         "base": float(args.base), "decay": float(args.decay),
         "sigma0": round(float(mm.sigma), 4), "posted": int(len(priced)),
     }
