@@ -134,13 +134,12 @@ def grade(grids, results, min_week):
         # is a projection, and ratings.py widens sigma by --decay per week
         # out. Mixing the two silently blends a zero-week forecast with a
         # one-week one, so track it and report separately.
-        built = None
-        for k, v in meta.items():
-            if isinstance(v, dict) and v.get("sha_short") == sha:
-                built = v.get("week")
-        if built is None:
-            built = meta.get(f"week{wk}", {}).get("week")
-        lead = None if built is None else wk - int(built)
+        # Do NOT match on sha_short. pipeline.py records it BEFORE the
+        # commit exists, so every grid stores the PREVIOUS commit's sha --
+        # which made week 12 look like it was built for week 14 and produced
+        # impossible negative lead times. The same-sha rule below needs no
+        # metadata and is correct by construction.
+        lead = None
         chosen.append((wk, sha, date, lead))
         by_sha.setdefault(sha, []).append(wk)
         for _, g in games.iterrows():
@@ -302,10 +301,14 @@ def main():
             print(f"    lead {int(lead)} ({lab:<16}) {len(g)//2:>3} games  "
                   f"ECE {e2*100:>5.2f}pp   tail gap "
                   f"{tg:+.1f}pp on {len(t2)} picks")
-        leads = sorted(x for x in df.lead.dropna().unique())
-        if len(leads) > 1:
+        big = [l for l, g in df.groupby("lead") if len(g) >= 80]
+        if len(big) > 1:
             print("    -> a wider gap at higher lead is the projection")
             print("       uncertainty model being too confident.")
+        else:
+            print("    -> too few games per lead to compare; needs ~40 games")
+            print("       (80 team-rows) in each bucket before this means"
+                  " anything.")
 
     # your own picks, graded
     try:
